@@ -66,7 +66,17 @@ jobs:
         run: |
           set -euo pipefail
 
-          printf '%s' "$SIGN_KEYSTORE_BASE64" | base64 --decode > keystore.jks
+          if [ -n "${SIGN_KEYSTORE_BASE64:-}" ]; then
+            printf '%s' "$SIGN_KEYSTORE_BASE64" | base64 --decode > keystore.jks
+          else
+            export KEYSTORE_PASSWORD="${KEYSTORE_PASSWORD:-tcqtfork}"
+            export KEY_ALIAS="${KEY_ALIAS:-tcqt}"
+            export KEY_PASSWORD="${KEY_PASSWORD:-tcqtfork}"
+            keytool -genkeypair -v -keystore keystore.jks -storetype PKCS12 \
+              -alias "$KEY_ALIAS" -keyalg RSA -keysize 2048 -validity 3650 \
+              -storepass "$KEYSTORE_PASSWORD" -keypass "$KEY_PASSWORD" \
+              -dname "CN=TCQT Fork, OU=Personal, O=Srythm, L=CN, ST=CN, C=CN"
+          fi
 
           chmod +x ./gradlew
 
