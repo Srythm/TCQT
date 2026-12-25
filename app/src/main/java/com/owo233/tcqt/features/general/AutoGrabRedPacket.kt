@@ -9,7 +9,7 @@ import com.owo233.tcqt.core.env.HookEnv
 import com.owo233.tcqt.core.env.Toasts
 import com.owo233.tcqt.core.env.isFlagEnabled
 import com.owo233.tcqt.core.env.loadOrThrow
-import com.owo233.tcqt.core.hook.hookBefore
+import com.owo233.tcqt.core.hook.hookAfter
 import com.owo233.tcqt.core.hook.paramCount
 import com.owo233.tcqt.core.log.Log
 import com.owo233.tcqt.host.QQInterfaces
@@ -28,8 +28,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.lang.ref.WeakReference
+import java.lang.reflect.Method
 import java.lang.reflect.Proxy
-import java.util.concurrent.ConcurrentHashMap
 import kotlin.random.Random
 
 @RegisterAction(processes = [ActionProcess.MAIN])
@@ -119,11 +120,13 @@ object AutoGrabRedPacket : Feature(
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val hookedListenerClasses = ConcurrentHashMap.newKeySet<Class<*>>()
+    private val serviceRegistryLock = Any()
+    private val registeredServices = mutableListOf<WeakReference<Any>>()
+    private val pendingServices = mutableListOf<WeakReference<Any>>()
     private val seenBillNos = LinkedHashSet<String>()
 
     @Volatile
-    private var fallbackListenerProxy: Any? = null
+    private var listenerProxy: Any? = null
 
     override fun install() {
         val proxyCls = loadOrThrow("com.tencent.qqnt.kernel.nativeinterface.IKernelMsgService\$CppProxy")
@@ -131,42 +134,32 @@ object AutoGrabRedPacket : Feature(
             it.name == "addKernelMsgListener" && it.paramCount == 1
         } ?: error("IKernelMsgService\$CppProxy.addKernelMsgListener not found")
 
-        addListenerMethod.hookBefore { param ->
-            val listener = param.args.getOrNull(0) ?: return@hookBefore
-            hookListenerClass(listener.javaClass)
+        addListenerMethod.hookAfter { param ->
+            val incoming = param.args.getOrNull(0)
+            if (incoming != null && incoming === listenerProxy) return@hookAfter
+            val service = param.thisObject ?: return@hookAfter
+            scheduleRegisterListener(service, addListenerMethod)
         }
 
         scope.launch {
-            delay(6_000L)
-            if (hookedListenerClasses.isEmpty() && QQInterfaces.isLogin) {
-                registerFallbackListener()
+            runCatching {
+                delay(6_000L)
+                if (!QQInterfaces.isLogin) return@runCatching
+                val msgService = QQInterfaces.msgService
+                val method = msgService.javaClass.methods.firstOrNull {
+                    it.name == "addKernelMsgListener" && it.paramCount == 1
+                } ?: addListenerMethod
+                scheduleRegisterListener(msgService, method)
+            }.onFailure {
+                Log.e("AutoGrabRedPacket fallback init failed", it)
             }
         }
     }
 
-    private fun hookListenerClass(listenerClass: Class<*>) {
-        if (!hookedListenerClasses.add(listenerClass)) return
-
-        runCatching {
-            listenerClass.getDeclaredMethod("onRecvMsg", ArrayList::class.java).hookBefore { param ->
-                val list = param.args.getOrNull(0) as? ArrayList<*> ?: return@hookBefore
-                list.forEach { item ->
-                    val msg = item as? MsgRecord ?: return@forEach
-                    handleIncomingMsg(msg, isSelfSend = false)
-                }
-            }
-        }
-
-        runCatching {
-            listenerClass.getDeclaredMethod("onAddSendMsg", MsgRecord::class.java).hookBefore { param ->
-                val msg = param.args.getOrNull(0) as? MsgRecord ?: return@hookBefore
-                handleIncomingMsg(msg, isSelfSend = true)
-            }
-        }
-    }
-
-    private fun registerFallbackListener() {
-        runCatching {
+    private fun getOrCreateListenerProxy(): Any {
+        listenerProxy?.let { return it }
+        synchronized(serviceRegistryLock) {
+            listenerProxy?.let { return it }
             val listenerIface = loadOrThrow("com.tencent.qqnt.kernel.nativeinterface.IKernelMsgListener")
             val proxy = Proxy.newProxyInstance(
                 HookEnv.hostClassLoader,
@@ -192,14 +185,47 @@ object AutoGrabRedPacket : Feature(
                     else -> defaultPrimitiveReturn(method.returnType)
                 }
             }
-            val msgService = QQInterfaces.msgService
-            val addMethod = msgService.javaClass.methods.firstOrNull {
-                it.name == "addKernelMsgListener" && it.paramCount == 1
-            } ?: return
-            addMethod.invoke(msgService, proxy)
-            fallbackListenerProxy = proxy
-        }.onFailure {
-            Log.e("AutoGrabRedPacket registerFallbackListener failed", it)
+            listenerProxy = proxy
+            return proxy
+        }
+    }
+
+    private fun scheduleRegisterListener(service: Any, addListenerMethod: Method) {
+        synchronized(serviceRegistryLock) {
+            registeredServices.removeAll { it.get() == null }
+            pendingServices.removeAll { it.get() == null }
+            if (registeredServices.any { it.get() === service } ||
+                pendingServices.any { it.get() === service }
+            ) {
+                return
+            }
+            pendingServices.add(WeakReference(service))
+        }
+
+        scope.launch {
+            val ok = runCatching {
+                val proxy = getOrCreateListenerProxy()
+                addListenerMethod.isAccessible = true
+                addListenerMethod.invoke(service, proxy)
+            }.onFailure {
+                Log.e("AutoGrabRedPacket register listener failed", it)
+            }.isSuccess
+
+            synchronized(serviceRegistryLock) {
+                pendingServices.removeAll {
+                    val ref = it.get()
+                    ref == null || ref === service
+                }
+                if (ok) {
+                    registeredServices.removeAll { it.get() == null }
+                    if (registeredServices.none { it.get() === service }) {
+                        registeredServices.add(WeakReference(service))
+                    }
+                }
+            }
+            if (ok) {
+                Log.i("AutoGrabRedPacket listener registered")
+            }
         }
     }
 

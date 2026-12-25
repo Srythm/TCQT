@@ -93,11 +93,15 @@ object AutoGroupClockIn : Feature(
 
         if (runOptions.isFlagEnabled(IDX_COMPENSATE)) {
             scope.launch {
-                delay(8_000L)
-                val now = serverNowMillis()
-                val targetToday = todayTargetMillis(parseTimeOfDay(triggerTime, DEFAULT_TIME), now)
-                if (QQInterfaces.isLogin && now >= targetToday) {
-                    executeClockIn(allowRetry = false)
+                runCatching {
+                    delay(8_000L)
+                    val now = serverNowMillis()
+                    val targetToday = todayTargetMillis(parseTimeOfDay(triggerTime, DEFAULT_TIME), now)
+                    if (QQInterfaces.isLogin && now >= targetToday) {
+                        executeClockIn(allowRetry = false)
+                    }
+                }.onFailure {
+                    Log.e("AutoGroupClockIn startup compensation failed", it)
                 }
             }
         }

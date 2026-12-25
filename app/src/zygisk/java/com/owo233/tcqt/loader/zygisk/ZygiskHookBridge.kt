@@ -20,6 +20,7 @@ import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Member
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
+import java.lang.reflect.Proxy
 import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicLong
 
@@ -50,6 +51,10 @@ internal object ZygiskHookBridge {
 
     private val lifecycle = HookLifecycle<Member, Registration, HookEntry>(
         prepare = { member ->
+            if (Proxy.isProxyClass(member.declaringClass)) {
+                ZygiskEntry.log(Log.WARN, TAG, "hook skipped (Proxy class unsupported): $member")
+                throw HookUnavailable()
+            }
             val targetArt = nativeGetArtMethod(member as Executable)
             if (targetArt == 0L) throw HookUnavailable()
             val pair = generateBridgePair(member)

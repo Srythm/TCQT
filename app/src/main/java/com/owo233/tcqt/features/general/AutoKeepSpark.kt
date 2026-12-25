@@ -112,11 +112,15 @@ object AutoKeepSpark : Feature(
 
         if (runOptions.isFlagEnabled(IDX_COMPENSATE)) {
             scope.launch {
-                delay(10_000L)
-                val now = serverNowMillis()
-                val targetToday = todayTargetMillis(parseTimeOfDay(triggerTime, DEFAULT_TIME), now)
-                if (QQInterfaces.isLogin && now >= targetToday) {
-                    executeKeepSpark()
+                runCatching {
+                    delay(10_000L)
+                    val now = serverNowMillis()
+                    val targetToday = todayTargetMillis(parseTimeOfDay(triggerTime, DEFAULT_TIME), now)
+                    if (QQInterfaces.isLogin && now >= targetToday) {
+                        executeKeepSpark()
+                    }
+                }.onFailure {
+                    Log.e("AutoKeepSpark startup compensation failed", it)
                 }
             }
         }
