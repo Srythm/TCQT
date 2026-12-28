@@ -13,11 +13,13 @@ import com.owo233.tcqt.core.hook.hookAfter
 import com.owo233.tcqt.core.hook.paramCount
 import com.owo233.tcqt.core.log.Log
 import com.owo233.tcqt.host.QQInterfaces
+import com.owo233.tcqt.host.service.AccountContactsRepository
 import com.owo233.tcqt.host.service.RedPacketClient
 import com.owo233.tcqt.host.service.RedPacketInfo
 import com.owo233.tcqt.host.service.RedPacketKind
 import com.owo233.tcqt.host.service.classifyRedPacket
 import com.owo233.tcqt.host.service.formatAmountYuan
+import com.owo233.tcqt.host.service.formatGrabSelfNotification
 import com.owo233.tcqt.host.service.isPreGrabClaimable
 import com.owo233.tcqt.host.service.matchesKeywordFilter
 import com.owo233.tcqt.host.service.serverNowMillis
@@ -50,9 +52,11 @@ object AutoGrabRedPacket : Feature(
     private const val IDX_GROUP = 0
     private const val IDX_C2C = 1
     private const val IDX_TOAST = 2
+    private const val IDX_SELF_MSG = 3
     private const val OPT_GROUP = 1 shl IDX_GROUP
     private const val OPT_C2C = 1 shl IDX_C2C
     private const val OPT_TOAST = 1 shl IDX_TOAST
+    private const val OPT_SELF_MSG = 1 shl IDX_SELF_MSG
 
     private const val FILTER_ALL = 1
     private const val FILTER_WHITELIST = 2
@@ -71,8 +75,8 @@ object AutoGrabRedPacket : Feature(
     private val chatScopes by multiIntOption(
         settingKey = "scopes",
         name = "生效范围与提示",
-        defaultValue = OPT_GROUP or OPT_C2C or OPT_TOAST,
-        options = listOf("群聊红包", "私聊红包", "抢到后弹出金额提示"),
+        defaultValue = OPT_GROUP or OPT_C2C or OPT_TOAST or OPT_SELF_MSG,
+        options = listOf("群聊红包", "私聊红包", "抢到后弹出金额提示", "抢到后给自己发消息通知"),
     )
 
     private val minDelayMs by sliderOption(
@@ -283,6 +287,10 @@ object AutoGrabRedPacket : Feature(
                 msgId = msg.msgId,
                 msgSeq = msg.msgSeq,
                 msgTimeSec = msg.msgTime,
+                peerName = msg.peerName.orEmpty().trim(),
+                senderName = msg.sendRemarkName.orEmpty().trim()
+                    .ifBlank { msg.sendMemberName.orEmpty().trim() }
+                    .ifBlank { msg.sendNickName.orEmpty().trim() },
             )
 
             scope.launch {
@@ -327,6 +335,26 @@ object AutoGrabRedPacket : Feature(
                     "已领取红包"
                 }
                 Toasts.success(msgText)
+            }
+            if (chatScopes.isFlagEnabled(IDX_SELF_MSG)) {
+                val groupDisplayName = if (info.chatType == MsgConstant.KCHATTYPEGROUP && info.peerName.isBlank()) {
+                    runCatching {
+                        AccountContactsRepository.loadContacts()
+                            .groups
+                            .firstOrNull { it.targetKey == info.peerUin.toString() }
+                            ?.displayName
+                            .orEmpty()
+                    }.getOrDefault("")
+                } else {
+                    ""
+                }
+                val notice = formatGrabSelfNotification(info, kind, res.amountFen, groupDisplayName)
+                val sent = RedPacketClient.sendSelfNotification(currentUin, notice)
+                if (sent) {
+                    Log.i("AutoGrabRedPacket self notification sent billNo=${info.billNo}")
+                } else {
+                    Log.w("AutoGrabRedPacket self notification failed billNo=${info.billNo}")
+                }
             }
         } else {
             Log.w("AutoGrabRedPacket fail billNo=${info.billNo} code=${res.retCode} msg=${res.retMsg}")

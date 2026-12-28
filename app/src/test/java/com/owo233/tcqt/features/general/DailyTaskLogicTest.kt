@@ -83,4 +83,14 @@ class DailyTaskLogicTest {
         val picked = pickSparkMessage(raw, Random(42))
         assertTrue(picked in options)
     }
+
+    @Test
+    fun `isClockInResponseSuccess verifies errCode retCode and doneDesc`() {
+        assertTrue(isClockInResponseSuccess(errCode = 0, retCode = 0, doneDesc = ""))
+        assertTrue(isClockInResponseSuccess(errCode = 0, retCode = null, doneDesc = ""))
+        assertTrue(isClockInResponseSuccess(errCode = 0, retCode = 1001, doneDesc = "今日已打卡"))
+        assertTrue(!isClockInResponseSuccess(errCode = 0, retCode = 4, doneDesc = ""))
+        assertTrue(!isClockInResponseSuccess(errCode = 2, retCode = 0, doneDesc = "今日已打卡"))
+        assertTrue(!isClockInResponseSuccess(errCode = -1, retCode = null, doneDesc = ""))
+    }
 }

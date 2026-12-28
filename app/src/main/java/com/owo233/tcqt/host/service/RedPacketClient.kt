@@ -7,6 +7,7 @@ import com.owo233.tcqt.core.log.Log
 import com.owo233.tcqt.host.QQInterfaces
 import com.owo233.tcqt.host.service.maple.MapleContact
 import com.tencent.mobileqq.qroute.QRoute
+import com.tencent.qqnt.kernel.nativeinterface.MsgConstant
 import com.tencent.qqnt.kernel.nativeinterface.MsgElement
 import com.tencent.qqnt.kernel.nativeinterface.TextElement
 import com.tencent.qqnt.msg.api.IMsgService
@@ -41,6 +42,8 @@ internal data class RedPacketInfo(
     val msgId: Long,
     val msgSeq: Long,
     val msgTimeSec: Long,
+    val peerName: String = "",
+    val senderName: String = "",
 )
 
 internal data class PreGrabResult(
@@ -111,6 +114,56 @@ internal fun parseGrabResultFields(retCode: String, retMsg: String, amountRaw: S
 
 internal fun formatAmountYuan(amountFen: Long): String =
     String.format(Locale.US, "%.2f", amountFen / 100.0)
+
+internal fun formatGrabSelfNotification(
+    info: RedPacketInfo,
+    kind: RedPacketKind,
+    amountFen: Long,
+    groupDisplayName: String = "",
+): String = buildList {
+    if (amountFen > 0L) {
+        add("[自动抢红包] 抢到 ${formatAmountYuan(amountFen)} 元")
+    } else {
+        add("[自动抢红包] 已领取红包")
+    }
+
+    if (info.chatType == 2) {
+        val gName = groupDisplayName.trim().ifBlank { info.peerName.trim() }
+        if (gName.isNotEmpty()) {
+            add("来源：群聊 $gName (${info.peerUin})")
+        } else {
+            add("来源：群聊 ${info.peerUin}")
+        }
+        if (info.sendUin.isNotBlank()) {
+            val sName = info.senderName.trim()
+            if (sName.isNotEmpty()) {
+                add("发送者：$sName (${info.sendUin})")
+            } else {
+                add("发送者：${info.sendUin}")
+            }
+        }
+    } else {
+        val fName = info.senderName.trim().ifBlank { info.peerName.trim() }
+        if (fName.isNotEmpty()) {
+            add("来源：私聊 $fName (${info.sendUin})")
+        } else {
+            add("来源：私聊 ${info.sendUin}")
+        }
+    }
+
+    val kindLabel = when (kind) {
+        RedPacketKind.NORMAL -> "普通/拼手气红包"
+        RedPacketKind.SPECIFY -> "专属红包"
+        RedPacketKind.COMMAND -> "口令红包"
+        RedPacketKind.UNSUPPORTED -> "其他红包"
+    }
+    add("类型：$kindLabel")
+
+    val cleanTitle = info.title.trim()
+    if (cleanTitle.isNotEmpty()) {
+        add("祝福语：$cleanTitle")
+    }
+}.joinToString("\n")
 
 internal object RedPacketClient {
     private const val PREGRAB_SERVICE = "trpc.qqhb.access.MqqHbTrpc"
@@ -308,15 +361,24 @@ internal object RedPacketClient {
         } ?: timeoutFallback
     }
 
-    suspend fun sendCommandMessage(chatType: Int, peerId: String, text: String): Boolean {
+    suspend fun sendCommandMessage(chatType: Int, peerId: String, text: String): Boolean =
+        sendTextMessage(chatType, peerId, text, "sendCommand")
+
+    suspend fun sendSelfNotification(currentUin: String, text: String): Boolean {
+        val selfPeerId = runCatching { QQInterfaces.currentUid }.getOrDefault("").ifBlank { currentUin }
+        if (selfPeerId.isBlank()) return false
+        return sendTextMessage(MsgConstant.KCHATTYPEC2C, selfPeerId, text, "sendSelfNotification")
+    }
+
+    private suspend fun sendTextMessage(chatType: Int, peerId: String, text: String, tag: String): Boolean {
         val contact = runCatching {
             ContactHelper.generateContact(chatType, peerId)
         }.onFailure {
-            Log.e("AutoGrabRedPacket generateContact failed for $peerId", it)
+            Log.e("AutoGrabRedPacket $tag generateContact failed for $peerId", it)
         }.getOrNull()
 
         if (contact !is MapleContact.PublicContact) {
-            Log.e("AutoGrabRedPacket unsupported contact type for $peerId")
+            Log.e("AutoGrabRedPacket $tag unsupported contact type for $peerId")
             return false
         }
 
@@ -333,7 +395,7 @@ internal object RedPacketClient {
             suspendCancellableCoroutine<Boolean> { cont ->
                 QRoute.api(IMsgService::class.java).sendMsg(contact.inner, elements) { result, errMsg ->
                     if (result != 0) {
-                        Log.e("AutoGrabRedPacket sendCommand failed: code=$result msg=$errMsg")
+                        Log.e("AutoGrabRedPacket $tag failed: code=$result msg=$errMsg")
                     }
                     if (cont.isActive) cont.resume(result == 0)
                 }

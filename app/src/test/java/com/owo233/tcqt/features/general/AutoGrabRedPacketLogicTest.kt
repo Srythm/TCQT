@@ -1,9 +1,11 @@
 package com.owo233.tcqt.features.general
 
 import com.owo233.tcqt.host.service.PreGrabResult
+import com.owo233.tcqt.host.service.RedPacketInfo
 import com.owo233.tcqt.host.service.RedPacketKind
 import com.owo233.tcqt.host.service.classifyRedPacket
 import com.owo233.tcqt.host.service.formatAmountYuan
+import com.owo233.tcqt.host.service.formatGrabSelfNotification
 import com.owo233.tcqt.host.service.isPreGrabClaimable
 import com.owo233.tcqt.host.service.mapGroupType
 import com.owo233.tcqt.host.service.matchesKeywordFilter
@@ -76,5 +78,49 @@ class AutoGrabRedPacketLogicTest {
         assertFalse(fail.success)
         assertEquals(0L, fail.amountFen)
         assertEquals("0.00", formatAmountYuan(fail.amountFen))
+    }
+
+    @Test
+    fun `formatGrabSelfNotification formats group c2c and fallback messages`() {
+        val groupInfo = RedPacketInfo(
+            billNo = "b1",
+            authkey = "k1",
+            channel = 1,
+            title = "恭喜发财",
+            chatType = 2,
+            peerUin = 860324414L,
+            peerUid = "",
+            sendUin = "10002",
+            grapUins = emptyList(),
+            grabState = 0,
+            msgId = 1L,
+            msgSeq = 2L,
+            msgTimeSec = 3L,
+            peerName = "",
+            senderName = "小明",
+        )
+        assertEquals(
+            "[自动抢红包] 抢到 1.25 元\n来源：群聊 测试群 (860324414)\n发送者：小明 (10002)\n类型：普通/拼手气红包\n祝福语：恭喜发财",
+            formatGrabSelfNotification(groupInfo, RedPacketKind.NORMAL, 125L, groupDisplayName = "测试群"),
+        )
+
+        val c2cInfo = groupInfo.copy(
+            chatType = 1,
+            peerUin = 10002L,
+            peerName = "好友备注",
+            senderName = "",
+            title = "",
+            channel = 1024,
+        )
+        assertEquals(
+            "[自动抢红包] 已领取红包\n来源：私聊 好友备注 (10002)\n类型：专属红包",
+            formatGrabSelfNotification(c2cInfo, RedPacketKind.SPECIFY, 0L),
+        )
+
+        val bareGroupInfo = groupInfo.copy(peerName = "", senderName = "", sendUin = "", title = "   ", channel = 6)
+        assertEquals(
+            "[自动抢红包] 抢到 0.05 元\n来源：群聊 860324414\n类型：口令红包",
+            formatGrabSelfNotification(bareGroupInfo, RedPacketKind.COMMAND, 5L),
+        )
     }
 }
